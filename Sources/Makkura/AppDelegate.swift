@@ -1,8 +1,10 @@
+import AppCommon
 import AppKit
 import Carbon.HIToolbox
 import MakkuraCore
 import ServiceManagement
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private enum Keys {
         static let restoreOnMouse = "restoreOnMouse"
@@ -17,10 +19,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var mouseAvailable = false
     /// まっくらにした時点までに届いていたマウス入力の数（その場の人のもの／アプリが作ったもの）
     private var inputsAtActivation = (physical: 0, generated: 0)
+    private var sync: SettingsSync?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         UserDefaults.standard.register(defaults: [Keys.restoreOnMouse: true])
-        Log.write("起動しました（\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "開発版")）")
+        Log.write("起動しました（\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "開発版")、版 \(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?")）")
+        AppCommon.configure(
+            AppIdentity(
+                displayName: "まっくら", appBundleName: "Makkura.app", assetName: "Makkura.zip",
+                supportFolderName: "Makkura", settingsName: "Makkura"
+            ),
+            log: Log.write
+        )
 
         controller.log = Log.write
         controller.onChange = { [weak self] in self?.refreshIcon() }
@@ -49,6 +59,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             source.resume()
             signalSources.append(source)
         }
+
+        startSync()
+        Updater.shared.start()
+    }
+
+    /// 「マウスを動かしたら元に戻す」を、iCloud Drive でほかの Mac と同じにする
+    private func startSync() {
+        let sync = SettingsSync(
+            snapshot: {
+                try? JSONEncoder().encode(SyncedSettings(restoreOnMouse: UserDefaults.standard.bool(forKey: Keys.restoreOnMouse)))
+            },
+            apply: { data in
+                let settings = try JSONDecoder().decode(SyncedSettings.self, from: data)
+                UserDefaults.standard.set(settings.restoreOnMouse, forKey: Keys.restoreOnMouse)
+                Log.write("「マウスを動かしたら元に戻す」を\(settings.restoreOnMouse ? "オン" : "オフ")にしました（設定の同期・読み込み）")
+            },
+            // 初期値（オン）のままなら、初めて同期するときに聞かずに iCloud の設定を使う
+            isPristine: { UserDefaults.standard.bool(forKey: Keys.restoreOnMouse) }
+        )
+        sync.start()
+        self.sync = sync
+    }
+
+    /// iCloud Drive の「Mac アプリの設定/Makkura.json」に置く設定（どの Mac でも同じにしてよいもの。「ログイン時に開く」は Mac ごと）
+    private struct SyncedSettings: Codable {
+        var restoreOnMouse: Bool
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -106,6 +142,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(item("記録を見る", #selector(openLog)))
 
         menu.addItem(.separator())
+        if let syncItem = AppCommonMenu.syncItem() { menu.addItem(syncItem) }
+        menu.addItem(AppCommonMenu.updateItem())
+
+        menu.addItem(.separator())
         menu.addItem(item("まっくらを終了", #selector(quit), key: "q"))
     }
 
@@ -134,6 +174,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func toggleRestoreOnMouse() {
         UserDefaults.standard.set(!UserDefaults.standard.bool(forKey: Keys.restoreOnMouse), forKey: Keys.restoreOnMouse)
+        sync?.localDidChange()
     }
 
     @objc private func toggleLoginItem() {
@@ -191,8 +232,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         activate()
         Log.write("\(Int(seconds))秒たったら自動で元に戻します")
         let timer = Timer(timeInterval: seconds, repeats: false) { [weak self] _ in
-            self?.trialTimer = nil
-            self?.deactivate(reason: "お試しの時間切れ")
+            // RunLoop.main に入れたタイマーなので、メインスレッドで呼ばれる
+            MainActor.assumeIsolated {
+                self?.trialTimer = nil
+                self?.deactivate(reason: "お試しの時間切れ")
+            }
         }
         RunLoop.main.add(timer, forMode: .common)
         trialTimer = timer
