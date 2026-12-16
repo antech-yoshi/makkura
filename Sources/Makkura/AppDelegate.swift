@@ -156,10 +156,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func refreshIcon() {
-        let image = NSImage(systemSymbolName: controller.isActive ? "moon.fill" : "moon", accessibilityDescription: "まっくら")
+        let image = NSImage(systemSymbolName: controller.isActive ? "moon.fill" : "moon",
+                            accessibilityDescription: controller.isActive ? "まっくら（モニターを消しています）" : "まっくら")
         image?.isTemplate = true
         statusItem.button?.image = image
-        statusItem.button?.toolTip = controller.isActive ? "まっくら：モニターを消しています（⌃⌥⌘B で元に戻す）" : "まっくら（⌃⌥⌘B でモニターを消す）"
+        // アイコンにはヒント（toolTip）を付けない。macOS 27.2 では、メニューバーのアイコンのヒントが画面に残り、付け直すとポインターの位置へ移って、画面の途中に出たままになることがあるため
+        // ⌃⌥⌘B は、メニューの「まっくらにする」に出ている
     }
 
     // MARK: - 操作
